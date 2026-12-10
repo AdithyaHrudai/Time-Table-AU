@@ -29,7 +29,17 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
+try:
+    client = AsyncIOMotorClient(mongo_url)
+except Exception:
+    # mongodb+srv:// URLs resolve DNS right here. "DNS query name does not
+    # exist" almost always means the Atlas cluster is paused or deleted.
+    logging.getLogger(__name__).critical(
+        "Could not resolve MONGO_URL. If this is a free MongoDB Atlas cluster, "
+        "it was probably auto-paused for inactivity: open cloud.mongodb.com, "
+        "resume the cluster, then restart this service."
+    )
+    raise
 db = client[os.environ['DB_NAME']]
 
 JWT_SECRET = os.environ.get('JWT_SECRET', 'timetable-genius-secret-key-2024')
@@ -569,6 +579,24 @@ async def logout(request: Request, response: Response):
 async def health_check():
     """Unauthenticated liveness probe (used by the hosting platform)."""
     return {"status": "ok"}
+
+
+@api_router.get("/keepalive")
+async def keepalive():
+    """Round-trips to MongoDB so the database registers activity.
+
+    Atlas auto-pauses free (M0) clusters after a long stretch with no
+    connections; once paused, the cluster's hostname stops resolving and this
+    app crashes on boot. Calling this endpoint on a schedule (see DEPLOY.md)
+    prevents that. Kept separate from /api/health so a database hiccup never
+    fails the platform's liveness check.
+    """
+    try:
+        await db.command("ping")
+    except Exception as exc:
+        logger.error("Keepalive: MongoDB ping failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Database unreachable")
+    return {"status": "ok", "database": "ok"}
 
 
 # ==================== META ENDPOINT ====================

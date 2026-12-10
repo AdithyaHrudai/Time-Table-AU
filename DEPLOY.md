@@ -60,6 +60,14 @@ generate a timetable → export a PDF.
 > takes ~50 s to wake. To keep it instant, add a free job at
 > https://cron-job.org that GETs `<URL>/api/health` every 14 minutes.
 
+> 🗄️ **Atlas auto-pause:** free M0 clusters are paused after a long stretch
+> with no connections. The app then crashes on boot with
+> `The DNS query name does not exist: _mongodb._tcp.cluster0...`.
+> Prevent it by having something call `<URL>/api/keepalive` (a real DB ping)
+> at least once a week, e.g. a free https://cron-job.org job. If it happens
+> anyway: cloud.mongodb.com → **Clusters** → **Resume**, wait ~5 min, then
+> Render → **Manual Deploy → Restart service**.
+
 ---
 
 ## 3. Updating the app later
