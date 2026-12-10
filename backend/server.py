@@ -587,8 +587,8 @@ async def keepalive():
 
     Atlas auto-pauses free (M0) clusters after a long stretch with no
     connections; once paused, the cluster's hostname stops resolving and this
-    app crashes on boot. Calling this endpoint on a schedule (see DEPLOY.md)
-    prevents that. Kept separate from /api/health so a database hiccup never
+    app crashes on boot. `.github/workflows/keepalive.yml` calls this daily
+    to prevent that. Kept separate from /api/health so a database hiccup never
     fails the platform's liveness check.
     """
     try:

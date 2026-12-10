@@ -63,8 +63,9 @@ generate a timetable → export a PDF.
 > 🗄️ **Atlas auto-pause:** free M0 clusters are paused after a long stretch
 > with no connections. The app then crashes on boot with
 > `The DNS query name does not exist: _mongodb._tcp.cluster0...`.
-> Prevent it by having something call `<URL>/api/keepalive` (a real DB ping)
-> at least once a week, e.g. a free https://cron-job.org job. If it happens
+> [`.github/workflows/keepalive.yml`](.github/workflows/keepalive.yml) prevents
+> this by calling `<URL>/api/keepalive` (a real DB ping) once a day; check its
+> runs under the repo's **Actions** tab. If it happens
 > anyway: cloud.mongodb.com → **Clusters** → **Resume**, wait ~5 min, then
 > Render → **Manual Deploy → Restart service**.
 
