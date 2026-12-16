@@ -1,14 +1,12 @@
 services:
   - type: web
-    name: timetablegenius
+    name: timetablegenius-bto0
     runtime: docker
-    plan: starter
+    plan: free
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
-    disk:
-      name: timetable-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
-      - key: TIMETABLE_DB
-        value: /var/data/timetable.sqlite3
+      - key: MONGO_URL
+        sync: false
+      - key: DB_NAME
+        value: timetable_genius

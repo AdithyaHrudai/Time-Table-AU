@@ -6,13 +6,16 @@ from pathlib import Path
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
+# Never pick up production credentials from the environment or .env in tests.
+os.environ.pop("RENDER", None)
+os.environ["TG_USE_MONGO"] = "0"
 os.environ["TIMETABLE_DB"] = ":memory:"
 from server import app
 
 
 class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
     async def test_guest_logout_and_validation(self):
-        from storage import sql
+        from storage import db
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="http://localhost/api/", headers={"X-TG": "1"}) as client:
             data = {"username": "temp", "password": "shortpass"}
@@ -23,8 +26,7 @@ class WorkspaceTest(unittest.IsolatedAsyncioTestCase):
             session = (await client.post("sessions", json={"name": "Temporary", "years": [1]})).json()
             await client.post("auth/logout")
             self.assertEqual((await client.get("sessions")).status_code, 401)
-            self.assertIsNone(sql.execute("SELECT 1 FROM documents WHERE session_id=?",
-                                          (session["session_id"],)).fetchone())
+            self.assertIsNone(await db.sessions.find_one({"session_id": session["session_id"]}))
 
     async def test_guest_upgrade_isolation_and_export(self):
         def client():

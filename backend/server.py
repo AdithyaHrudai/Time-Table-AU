@@ -4,7 +4,6 @@ from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 from starlette.middleware.cors import CORSMiddleware
 import os
-import json
 import logging
 from pathlib import Path
 from pydantic import BaseModel, Field, ConfigDict, model_validator
@@ -24,7 +23,8 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-from storage import db, sql
+import storage
+from storage import db
 from auth import router as auth_router, get_current_user
 from xml.sax.saxutils import escape
 import re
@@ -333,6 +333,11 @@ class Timetable(BaseModel):
     faculty_load: Dict[str, int] = Field(default_factory=dict)
 
 
+@app.on_event("startup")
+async def initialize_database():
+    await storage.initialize()
+
+
 api_router.include_router(auth_router)
 
 @api_router.get("/health")
@@ -343,7 +348,8 @@ async def health_check():
 
 @api_router.get("/keepalive")
 async def keepalive():
-    sql.execute("SELECT 1")
+    await storage.ping()
+    await storage.purge_expired()
     return {"status": "ok", "database": "ok"}
 
 
@@ -428,11 +434,8 @@ class SessionSummary(SessionConfig):
 
 @api_router.get("/sessions", response_model=List[SessionSummary])
 async def get_sessions(user: dict = Depends(get_current_user)):
-    sessions = await db.sessions.find({"user_id": user["user_id"]}, {"_id": 0}).to_list(-1)
-    for session in sessions:
-        rows = sql.execute("""SELECT kind, count(*) FROM documents
-                              WHERE session_id=? GROUP BY kind""", (session["session_id"],))
-        session["counts"] = dict(rows)
+    sessions = await db.sessions.find({"user_id": user["user_id"]}, {"_id": 0}).to_list(None)
+    await storage.counts(sessions)
     return sorted(sessions, key=lambda session: session["created_at"], reverse=True)
 
 @api_router.get("/sessions/{session_id}", response_model=SessionConfig)
@@ -541,7 +544,7 @@ def _build_sections_for_year(session_id: str, yc: YearConfig) -> List[Section]:
 
 async def _regenerate_sections_for_year(session_id: str, yc: YearConfig):
     """Preserve identity, rooms and preferences for surviving sections."""
-    old_sections = await db.sections.find({"session_id": session_id, "year": yc.year}).to_list(-1)
+    old_sections = await db.sections.find({"session_id": session_id, "year": yc.year}).to_list(None)
     previous = {(s["stream"], s["section_number"] or 1): s for s in old_sections}
     new_sections = _build_sections_for_year(session_id, yc)
     for section in new_sections:
@@ -549,14 +552,7 @@ async def _regenerate_sections_for_year(session_id: str, yc: YearConfig):
         if existing:
             section.section_id = existing["section_id"]
             section.room = existing.get("room")
-    with sql:
-        sql.execute("""DELETE FROM documents WHERE kind='sections'
-                       AND session_id=? AND json_extract(body,'$.year')=?""", (session_id, yc.year))
-        sql.executemany("""DELETE FROM documents WHERE kind='faculty_choices'
-                            AND session_id=? AND json_extract(body,'$.section_id')=?""",
-                        [(session_id, s["section_id"]) for s in previous.values()])
-        sql.executemany("INSERT INTO documents(kind,body) VALUES ('sections',?)",
-                        [(s.model_dump_json(),) for s in new_sections])
+    await storage.replace_sections(session_id, yc.year, new_sections, previous)
 
 
 @api_router.get("/sessions/{session_id}/year-configs", response_model=List[YearConfig])
@@ -1411,9 +1407,7 @@ async def generate_timetable(session_id: str, user: dict = Depends(get_current_u
     doc["generated_at"] = doc["generated_at"].isoformat()
     # Entries already serialized via model_dump
     # Replace atomically so a failed write leaves the last result intact.
-    with sql:
-        sql.execute("DELETE FROM documents WHERE kind='timetables' AND session_id=?", (session_id,))
-        sql.execute("INSERT INTO documents(kind,body) VALUES ('timetables',?)", (json.dumps(doc),))
+    await storage.save_timetable(session_id, doc)
 
     return {
         "timetable_id": timetable.timetable_id,
@@ -2065,7 +2059,7 @@ if (FRONTEND_BUILD / "static").is_dir():
         candidate = (FRONTEND_BUILD / full_path).resolve()
         if full_path and candidate.is_relative_to(FRONTEND_BUILD.resolve()) and candidate.is_file():
             return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_BUILD / "index.html"))
+        return FileResponse(str(FRONTEND_BUILD / "index.html"), headers={"Cache-Control": "no-cache"})
 else:
     logger.warning(
         "Frontend build not found at %s — serving API only. "
