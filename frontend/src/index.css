@@ -1,12 +1,10 @@
-@import url('https://fonts.googleapis.com/css2?family=Merriweather:wght@400;700;900&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-    --font-heading: 'Merriweather', serif;
-    --font-body: 'Inter', sans-serif;
+    --font-heading: Georgia, serif;
+    --font-body: "Segoe UI", system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', monospace;
     
     --academic-navy: #0f172a;

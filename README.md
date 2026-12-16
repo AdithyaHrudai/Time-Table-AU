@@ -1,75 +1,26 @@
-# Here are your Instructions
+# TimetableGenius
 
+Plan department timetables, assign faculty, review unplaced classes and export PDFs. The React client and FastAPI service share one origin in production. See [Render deployment](DEPLOY.md).
 
-Every time you want to run the app, open 2 terminals and run:
+## Local development on Windows
 
-Terminal 1 — Backend
-cd c:\Users\hruda\OneDrive\Desktop\adithya\TT\app\backend
-.venv\Scripts\activate
-uvicorn server:app --reload --port 8000
-Terminal 2 — Frontend
-cd c:\Users\hruda\OneDrive\Desktop\adithya\TT\app\frontend
-npm start
-Open in Browser
-http://localhost:3000
-That's it — just 4 commands split across 2 terminals. No need to reinstall packages unless you add new dependencies.
+From this directory, run the following once with Python 3.11 and Node 20 installed.
 
+```powershell
+python -m venv .venv
+.venv/Scripts/python -m pip install -r backend/requirements.txt
+Set-Location frontend
+corepack yarn install --frozen-lockfile
+Set-Location ..
+```
 
+Run `./start-dev.ps1` and open http://localhost:3000. The API runs on localhost port 8000. The database defaults to backend/timetable.sqlite3 with this script. Keep that file and its WAL files private.
 
-Stop MongoDB Docker Container
-docker ps
-This shows running containers. Then stop it:
-docker stop <container_id_or_name>
-Or if you used docker-compose:
-cd c:\Users\hruda\OneDrive\Desktop\adithya\TT
-docker-compose down
+Run the integration test with `.venv/Scripts/python -m unittest tests.test_workspace`. It uses an in-memory database.
 
-Quick Reference
-Action	Command
-List running containers	docker ps
-Stop a specific container	docker stop <name>
-Stop ALL containers	docker stop $(docker ps -q)
-Stop & remove (compose)	docker-compose down
-Check if stopped	docker ps (should be empty)
+## Workspace behaviour
 
-
-
-
-### Every Time You Open VS Code — Do This in Order
-Step 1 — Start Docker Desktop
-Open Docker Desktop app from your Windows Start Menu. Wait until it shows "Running" (green icon in system tray).
-
-Docker does NOT start automatically. You must open it manually every time you restart your PC.
-
-Step 2 — Start MongoDB Container
-Open a terminal in VS Code:
-cd c:\Users\hruda\OneDrive\Desktop\adithya\TT
-docker-compose up -d
-
-This starts MongoDB in the background. You only need to do this once per session.
-
-Step 3 — Start Backend (Terminal 1)
-cd app\backend
-.venv\Scripts\activate
-uvicorn server:app --reload --port 8000
-Step 4 — Start Frontend (Terminal 2)
-Open a new terminal:
-cd app\frontend
-npm start
-
-Step 5 — Open Browser
-http://localhost:3000
-When You're Done — Shut Everything Down
-Then close Docker Desktop if you want.
-# Press Ctrl+C in both Terminal 1 and Terminal 2
-# Then stop MongoDB:
-cd c:\Users\hruda\OneDrive\Desktop\adithya\TT
-docker-compose down
-
-Summary Cheat Sheet
-Order	What	Command
-1	Open Docker Desktop	From Start Menu (manual)
-2	Start MongoDB	docker-compose up -d
-3	Start Backend	.venv\Scripts\activate → uvicorn server:app --reload --port 8000
-4	Start Frontend	npm start
-5	Stop all when done	Ctrl+C both terminals → docker-compose down
+- A username and password create a private workspace. Usernames are case-insensitive. Passwords are hashed with Argon2id. There is no email recovery or Google sign-in.
+- Guest access uses a browser cookie with a seven-day lifetime. Create an account from the guest menu to keep the same work. Leaving guest mode ends access. Expired guest data is removed during subsequent sign-in or sign-out activity.
+- The scheduler supports selectable weekdays, years 1–4, four-year and integrated six-year section labels, three 100-minute teaching blocks and a lunch break after the second block. Verify compatibility with each department before onboarding.
+- Regenerate after editing subjects, preferences or faculty to refresh the saved result. A capacity check cannot guarantee placement.

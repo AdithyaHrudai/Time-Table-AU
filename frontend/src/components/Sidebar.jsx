@@ -1,11 +1,13 @@
+import { useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import {
-  Calendar, LayoutDashboard, Users, BookOpen,
+  Menu, X, LogOut, LayoutDashboard, Users, BookOpen,
   GraduationCap, ListChecks, Table2, Settings, ChevronRight
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-export const Sidebar = ({ sessionName }) => {
+export const Sidebar = ({ sessionName, user, logout }) => {
+  const [open, setOpen] = useState(false);
   const location = useLocation();
   const { sessionId } = useParams();
 
@@ -25,10 +27,13 @@ export const Sidebar = ({ sessionName }) => {
   const isActive = (path) => location.pathname === path;
 
   return (
-    <aside className="sidebar w-64 flex flex-col fixed left-0 top-0 bottom-0 z-40">
+    <>
+    <button className="nav-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? <X/> : <Menu/>} TimetableGenius</button>
+    {open && <button className="shade" aria-label="Close navigation" onClick={() => setOpen(false)} />}
+    <aside data-open={open} className="sidebar w-64 flex flex-col fixed left-0 top-0 bottom-0 z-40">
       <div className="p-6 border-b border-white/10">
-        <Link to="/dashboard" className="flex items-center gap-2">
-          <Calendar className="w-8 h-8 text-blue-400" />
+        <Link to="/" className="flex items-center gap-2">
+          <Table2 className="w-7 h-7 text-amber-200" />
           <span className="font-serif text-xl font-bold text-white">TimetableGenius</span>
         </Link>
       </div>
@@ -56,7 +61,7 @@ export const Sidebar = ({ sessionName }) => {
                 </span>
               </div>
             </div>
-            {sessionNavItems.map((item) => (
+            {sessionNavItems.map((item, index) => (
               <Link
                 key={item.path}
                 to={item.path}
@@ -64,7 +69,7 @@ export const Sidebar = ({ sessionName }) => {
                 data-testid={`nav-${item.label.toLowerCase().replace(/ /g, '-')}`}
               >
                 <item.icon className="w-5 h-5" />
-                <span>{item.label}</span>
+                <span>{item.label}</span><small className="ml-auto opacity-60">0{index+1}</small>
               </Link>
             ))}
           </>
@@ -72,17 +77,14 @@ export const Sidebar = ({ sessionName }) => {
       </nav>
 
       <div className="p-4 border-t border-white/10">
-        <div className="flex items-center gap-3 px-3 py-2">
-          <div className="w-10 h-10 rounded-full bg-blue-600 flex items-center justify-center text-white font-medium">
-            D
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium text-white truncate">Department</p>
-            <p className="text-xs text-slate-400 truncate">CSE · Anna University</p>
-          </div>
+        <div className="account">
+          <strong className="truncate">{user.name}</strong>
+          {user.guest && <Link to="/register">Create account to keep work →</Link>}
+          <button onClick={logout}><LogOut size={16}/>{user.guest ? "Leave guest workspace" : "Log out"}</button>
         </div>
       </div>
     </aside>
+    </>
   );
 };
 

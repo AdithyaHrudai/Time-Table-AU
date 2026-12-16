@@ -14,7 +14,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Plus, ArrowRight, ArrowLeft, Pencil, Trash2, Users, BookOpen, CalendarOff } from "lucide-react";
 import { toast } from "sonner";
 
-const WORKING_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 const emptyForm = {
   name: "",
@@ -25,7 +24,7 @@ const emptyForm = {
   unavailable_days: [],
 };
 
-export default function FacultyManagement({ user, token, logout }) {
+export default function FacultyManagement({ user, logout }) {
   const { sessionId } = useParams();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -45,12 +44,11 @@ export default function FacultyManagement({ user, token, logout }) {
 
   const fetchData = async () => {
     try {
-      const auth = { headers: { Authorization: `Bearer ${token}` } };
       const [sessionRes, facultyRes, subjectsRes, metaRes] = await Promise.all([
-        axios.get(`/api/sessions/${sessionId}`, auth),
-        axios.get(`/api/sessions/${sessionId}/faculty`, auth),
-        axios.get(`/api/sessions/${sessionId}/subjects`, auth),
-        axios.get(`/api/meta/designations`, auth),
+        axios.get(`/api/sessions/${sessionId}`),
+        axios.get(`/api/sessions/${sessionId}/faculty`),
+        axios.get(`/api/sessions/${sessionId}/subjects`),
+        axios.get(`/api/meta/designations`),
       ]);
       setSession(sessionRes.data);
       setFaculty(facultyRes.data);
@@ -146,7 +144,7 @@ export default function FacultyManagement({ user, token, logout }) {
       return;
     }
     setSaving(true);
-    if (formData.unavailable_days.length >= WORKING_DAYS.length) {
+    if (formData.unavailable_days.length >= (session?.working_days || []).length) {
       toast.error("Faculty must be available on at least one working day");
       setSaving(false);
       return;
@@ -161,14 +159,10 @@ export default function FacultyManagement({ user, token, logout }) {
     };
     try {
       if (editing) {
-        await axios.put(`/api/sessions/${sessionId}/faculty/${editing}`, payload, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        await axios.put(`/api/sessions/${sessionId}/faculty/${editing}`, payload);
         toast.success("Faculty updated");
       } else {
-        await axios.post(`/api/sessions/${sessionId}/faculty`, payload, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        await axios.post(`/api/sessions/${sessionId}/faculty`, payload);
         toast.success("Faculty added");
       }
       setDialogOpen(false);
@@ -184,9 +178,7 @@ export default function FacultyManagement({ user, token, logout }) {
   const handleDelete = async (facultyId) => {
     if (!window.confirm("Delete this faculty? Their choices will also be removed.")) return;
     try {
-      await axios.delete(`/api/sessions/${sessionId}/faculty/${facultyId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.delete(`/api/sessions/${sessionId}/faculty/${facultyId}`);
       toast.success("Faculty deleted");
       fetchData();
     } catch (error) {
@@ -215,7 +207,7 @@ export default function FacultyManagement({ user, token, logout }) {
           <div>
             <h1 className="font-serif text-3xl font-bold text-slate-900 mb-2">Faculty</h1>
             <p className="text-slate-600 max-w-3xl">
-              Add every CSE faculty member. Designation determines the weekly teaching load and whether their subject/section choices are honored as hard or soft preferences. Pick the subjects each faculty is qualified to teach so the auto-fill stays within their expertise.
+              Add faculty members. Designation determines the weekly teaching load and whether their subject/section choices are honored as hard or soft preferences. Pick the subjects each faculty is qualified to teach so the auto-fill stays within their expertise.
             </p>
           </div>
 
@@ -253,7 +245,7 @@ export default function FacultyManagement({ user, token, logout }) {
                       type="email"
                       value={formData.email}
                       onChange={(e) => setFormData((prev) => ({ ...prev, email: e.target.value }))}
-                      placeholder="r.kumar@au.edu.in"
+                      placeholder="r.kumar@example.edu"
                       data-testid="faculty-email-input"
                     />
                   </div>
@@ -366,7 +358,7 @@ export default function FacultyManagement({ user, token, logout }) {
                     <span className="text-xs font-normal text-slate-500">(optional — leave empty = available all week)</span>
                   </Label>
                   <div className="flex flex-wrap gap-2">
-                    {WORKING_DAYS.map((d) => {
+                    {(session?.working_days || []).map((d) => {
                       const off = formData.unavailable_days.includes(d);
                       return (
                         <button

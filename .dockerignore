@@ -11,3 +11,5 @@ frontend/build
 !**/.env.example
 .vercel
 test_reports
+
+**/*.sqlite3*

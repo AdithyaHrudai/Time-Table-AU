@@ -1,20 +1,16 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, Response, Request
-from fastapi.responses import StreamingResponse, RedirectResponse, FileResponse
+from fastapi import FastAPI, APIRouter, HTTPException, Depends
+from fastapi.responses import StreamingResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
-from urllib.parse import urlencode
 from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
 import os
+import json
 import logging
 from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict, EmailStr, model_validator
+from pydantic import BaseModel, Field, ConfigDict, model_validator
 from typing import List, Optional, Dict, Any, Tuple
 import uuid
-from datetime import datetime, timezone, timedelta
-import jwt
-import bcrypt
-import httpx
+from datetime import datetime, timezone
 import random
 from io import BytesIO
 from reportlab.lib import colors
@@ -28,33 +24,10 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-mongo_url = os.environ['MONGO_URL']
-try:
-    client = AsyncIOMotorClient(mongo_url)
-except Exception:
-    # mongodb+srv:// URLs resolve DNS right here. "DNS query name does not
-    # exist" almost always means the Atlas cluster is paused or deleted.
-    logging.getLogger(__name__).critical(
-        "Could not resolve MONGO_URL. If this is a free MongoDB Atlas cluster, "
-        "it was probably auto-paused for inactivity: open cloud.mongodb.com, "
-        "resume the cluster, then restart this service."
-    )
-    raise
-db = client[os.environ['DB_NAME']]
-
-JWT_SECRET = os.environ.get('JWT_SECRET', 'timetable-genius-secret-key-2024')
-JWT_ALGORITHM = "HS256"
-JWT_EXPIRATION_HOURS = 168
-
-# ---- Google OAuth 2.0 (free; create a client at https://console.cloud.google.com) ----
-GOOGLE_CLIENT_ID = os.environ.get('GOOGLE_CLIENT_ID', '')
-GOOGLE_CLIENT_SECRET = os.environ.get('GOOGLE_CLIENT_SECRET', '')
-GOOGLE_REDIRECT_URI = os.environ.get('GOOGLE_REDIRECT_URI', 'http://localhost:8000/api/auth/google/callback')
-FRONTEND_URL = os.environ.get('FRONTEND_URL', 'http://localhost:3000')
-
-GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
-GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
-GOOGLE_USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"
+from storage import db, sql
+from auth import router as auth_router, get_current_user
+from xml.sax.saxutils import escape
+import re
 
 app = FastAPI(title="TimetableGenius API")
 api_router = APIRouter(prefix="/api")
@@ -66,7 +39,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-# ==================== CONSTANTS (AU CSE schedule) ====================
+# ==================== CONSTANTS (schedule defaults) ====================
 
 FIXED_WORKING_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 FIXED_TIME_SLOTS = ["09:00-10:40", "10:40-12:20", "13:30-15:10"]
@@ -75,8 +48,8 @@ LUNCH_SLOT = "12:20-13:30"
 LUNCH_AFTER_SLOT_INDEX = 1
 
 # Defaults for the official PDF header (all overridable per session).
-DEFAULT_DEPT_NAME = "DEPARTMENT OF COMPUTER SCIENCE AND SYSTEMS ENGINEERING"
-DEFAULT_COLLEGE_NAME = "ANDHRA UNIVERSITY, COLLEGE OF ENGINEERING, VISAKHAPATNAM"
+DEFAULT_DEPT_NAME = "Department"
+DEFAULT_COLLEGE_NAME = "Academic timetable"
 DEFAULT_MODE_OF_CLASS = "OFFLINE"
 
 DESIGNATIONS = ["senior_professor", "associate_professor", "assistant_professor", "adhoc", "research_scholar"]
@@ -136,34 +109,6 @@ BATCHES_PER_SECTION = 2
 
 # ==================== PYDANTIC MODELS ====================
 
-class UserBase(BaseModel):
-    email: EmailStr
-    name: str
-    picture: Optional[str] = None
-
-class UserCreate(BaseModel):
-    email: EmailStr
-    password: str
-    name: str
-
-class UserLogin(BaseModel):
-    email: EmailStr
-    password: str
-
-class UserResponse(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-    user_id: str
-    email: str
-    name: str
-    picture: Optional[str] = None
-    auth_type: str = "email"
-
-class TokenResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    user: UserResponse
-
-
 # ---- Session ----
 
 # Generation tuning defaults. `attempts` = how many independent randomized
@@ -173,7 +118,8 @@ MAX_GENERATION_ATTEMPTS = 300
 
 
 class SessionConfigCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=100)
+    working_days: Optional[List[str]] = None
     years: List[int] = Field(default_factory=list)  # subset of [1,2,3,4]
     # Optional generation tuning — None means "leave unchanged / use default".
     generation_attempts: Optional[int] = None
@@ -226,8 +172,8 @@ def _coerce_year_strengths(data: Any) -> Any:
 
 class YearConfigCreate(BaseModel):
     year: int
-    sections_4yr: int = 0
-    sections_6yr: int = 0
+    sections_4yr: int = Field(default=0, ge=0, le=100)
+    sections_6yr: int = Field(default=0, ge=0, le=100)
     # 4-yr B.Tech and 6-yr integrated sections can have different strengths.
     strength_4yr: int = 60
     strength_6yr: int = 60
@@ -387,193 +333,7 @@ class Timetable(BaseModel):
     faculty_load: Dict[str, int] = Field(default_factory=dict)
 
 
-# ==================== AUTH HELPERS ====================
-
-def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode('utf-8'), bcrypt.gensalt()).decode('utf-8')
-
-def verify_password(password: str, hashed: str) -> bool:
-    return bcrypt.checkpw(password.encode('utf-8'), hashed.encode('utf-8'))
-
-def create_jwt_token(user_id: str, email: str) -> str:
-    payload = {
-        "user_id": user_id,
-        "email": email,
-        "exp": datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRATION_HOURS)
-    }
-    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
-
-# Authentication has been removed: this is a single shared department workspace.
-# Every request acts as the same fixed user, so all sessions/subjects/faculty/
-# timetables are visible to anyone who opens the app. This intentionally matches
-# the app's single-admin design and removes login/signup entirely.
-SHARED_USER = {
-    "user_id": "shared",
-    "email": "department@local",
-    "name": "Department",
-    "auth_type": "none",
-    "picture": None,
-}
-
-
-async def get_current_user() -> dict:
-    return SHARED_USER
-
-
-# ==================== AUTH ENDPOINTS ====================
-
-@api_router.post("/auth/register", response_model=TokenResponse)
-async def register(user_data: UserCreate):
-    existing = await db.users.find_one({"email": user_data.email}, {"_id": 0})
-    if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
-
-    user_id = f"user_{uuid.uuid4().hex[:12]}"
-    hashed_password = hash_password(user_data.password)
-
-    user_doc = {
-        "user_id": user_id,
-        "email": user_data.email,
-        "name": user_data.name,
-        "password": hashed_password,
-        "auth_type": "email",
-        "picture": None,
-        "created_at": datetime.now(timezone.utc).isoformat()
-    }
-
-    await db.users.insert_one(user_doc)
-    token = create_jwt_token(user_id, user_data.email)
-
-    return TokenResponse(
-        access_token=token,
-        user=UserResponse(user_id=user_id, email=user_data.email, name=user_data.name, auth_type="email")
-    )
-
-@api_router.post("/auth/login", response_model=TokenResponse)
-async def login(user_data: UserLogin):
-    user = await db.users.find_one({"email": user_data.email}, {"_id": 0})
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-
-    if user.get("auth_type") == "google":
-        raise HTTPException(status_code=400, detail="Please use Google login")
-
-    if not verify_password(user_data.password, user.get("password", "")):
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-
-    token = create_jwt_token(user["user_id"], user["email"])
-
-    return TokenResponse(
-        access_token=token,
-        user=UserResponse(
-            user_id=user["user_id"], email=user["email"], name=user["name"],
-            picture=user.get("picture"), auth_type="email"
-        )
-    )
-
-@api_router.get("/auth/google/login")
-async def google_login():
-    """Kick off the Google OAuth 2.0 authorization-code flow by redirecting the
-    browser to Google's consent screen."""
-    if not GOOGLE_CLIENT_ID:
-        raise HTTPException(status_code=503, detail="Google login is not configured")
-
-    params = {
-        "client_id": GOOGLE_CLIENT_ID,
-        "redirect_uri": GOOGLE_REDIRECT_URI,
-        "response_type": "code",
-        "scope": "openid email profile",
-        "access_type": "online",
-        "prompt": "select_account",
-    }
-    return RedirectResponse(f"{GOOGLE_AUTH_URL}?{urlencode(params)}")
-
-
-@api_router.get("/auth/google/callback")
-async def google_callback(code: Optional[str] = None, error: Optional[str] = None):
-    """Google redirects back here with an authorization code. We exchange it for
-    an access token, fetch the user's profile, upsert the user, issue our own JWT,
-    and hand the JWT to the frontend via the URL fragment."""
-    if error or not code:
-        return RedirectResponse(f"{FRONTEND_URL}/login?error=google_auth_failed")
-
-    try:
-        async with httpx.AsyncClient() as client_http:
-            token_resp = await client_http.post(
-                GOOGLE_TOKEN_URL,
-                data={
-                    "code": code,
-                    "client_id": GOOGLE_CLIENT_ID,
-                    "client_secret": GOOGLE_CLIENT_SECRET,
-                    "redirect_uri": GOOGLE_REDIRECT_URI,
-                    "grant_type": "authorization_code",
-                },
-            )
-            if token_resp.status_code != 200:
-                logger.error(f"Google token exchange failed: {token_resp.text}")
-                return RedirectResponse(f"{FRONTEND_URL}/login?error=token_exchange_failed")
-
-            google_access_token = token_resp.json().get("access_token")
-            info_resp = await client_http.get(
-                GOOGLE_USERINFO_URL,
-                headers={"Authorization": f"Bearer {google_access_token}"},
-            )
-            if info_resp.status_code != 200:
-                return RedirectResponse(f"{FRONTEND_URL}/login?error=userinfo_failed")
-
-            data = info_resp.json()
-    except httpx.RequestError as e:
-        logger.error(f"Error during Google OAuth: {e}")
-        return RedirectResponse(f"{FRONTEND_URL}/login?error=google_auth_error")
-
-    email = data.get("email")
-    if not email:
-        return RedirectResponse(f"{FRONTEND_URL}/login?error=no_email")
-    name = data.get("name") or email.split("@")[0]
-    picture = data.get("picture")
-
-    existing_user = await db.users.find_one({"email": email}, {"_id": 0})
-    if existing_user:
-        user_id = existing_user["user_id"]
-        await db.users.update_one(
-            {"user_id": user_id},
-            {"$set": {
-                "name": name,
-                "picture": picture,
-                "updated_at": datetime.now(timezone.utc).isoformat()
-            }}
-        )
-    else:
-        user_id = f"user_{uuid.uuid4().hex[:12]}"
-        await db.users.insert_one({
-            "user_id": user_id,
-            "email": email,
-            "name": name,
-            "picture": picture,
-            "auth_type": "google",
-            "created_at": datetime.now(timezone.utc).isoformat()
-        })
-
-    token = create_jwt_token(user_id, email)
-    return RedirectResponse(f"{FRONTEND_URL}/dashboard#token={token}")
-
-@api_router.get("/auth/me", response_model=UserResponse)
-async def get_me(user: dict = Depends(get_current_user)):
-    return UserResponse(
-        user_id=user["user_id"], email=user["email"], name=user["name"],
-        picture=user.get("picture"), auth_type=user.get("auth_type", "email")
-    )
-
-@api_router.post("/auth/logout")
-async def logout(request: Request, response: Response):
-    session_token = request.cookies.get("session_token")
-    if session_token:
-        await db.user_sessions.delete_one({"session_token": session_token})
-    response.delete_cookie(key="session_token", path="/")
-    return {"message": "Logged out successfully"}
-
-
-# ==================== HEALTH ====================
+api_router.include_router(auth_router)
 
 @api_router.get("/health")
 async def health_check():
@@ -583,19 +343,7 @@ async def health_check():
 
 @api_router.get("/keepalive")
 async def keepalive():
-    """Round-trips to MongoDB so the database registers activity.
-
-    Atlas auto-pauses free (M0) clusters after a long stretch with no
-    connections; once paused, the cluster's hostname stops resolving and this
-    app crashes on boot. `.github/workflows/keepalive.yml` calls this daily
-    to prevent that. Kept separate from /api/health so a database hiccup never
-    fails the platform's liveness check.
-    """
-    try:
-        await db.command("ping")
-    except Exception as exc:
-        logger.error("Keepalive: MongoDB ping failed: %s", exc)
-        raise HTTPException(status_code=503, detail="Database unreachable")
+    sql.execute("SELECT 1")
     return {"status": "ok", "database": "ok"}
 
 
@@ -644,12 +392,22 @@ def _clamp_attempts(value: Optional[int], fallback: int) -> int:
     return max(1, min(MAX_GENERATION_ATTEMPTS, int(value)))
 
 
+def teaching_days(days):
+    if days is None:
+        return FIXED_WORKING_DAYS
+    ordered = [d for d in [*FIXED_WORKING_DAYS, "Sunday"] if d in days]
+    if not ordered or len(ordered) != len(days):
+        raise HTTPException(400, "Choose one or more distinct teaching days")
+    return ordered
+
+
 @api_router.post("/sessions", response_model=SessionConfig)
 async def create_session(config: SessionConfigCreate, user: dict = Depends(get_current_user)):
     _validate_years(config.years)
     session = SessionConfig(
         user_id=user["user_id"],
         name=config.name,
+        working_days=teaching_days(config.working_days),
         years=sorted(set(config.years)),
         generation_attempts=_clamp_attempts(config.generation_attempts, DEFAULT_GENERATION_ATTEMPTS),
         balance_faculty_load=config.balance_faculty_load if config.balance_faculty_load is not None else True,
@@ -664,13 +422,18 @@ async def create_session(config: SessionConfigCreate, user: dict = Depends(get_c
     await db.sessions.insert_one(doc)
     return session
 
-@api_router.get("/sessions", response_model=List[SessionConfig])
+class SessionSummary(SessionConfig):
+    counts: Dict[str, int]
+
+
+@api_router.get("/sessions", response_model=List[SessionSummary])
 async def get_sessions(user: dict = Depends(get_current_user)):
-    sessions = await db.sessions.find({"user_id": user["user_id"]}, {"_id": 0}).to_list(100)
-    for s in sessions:
-        if isinstance(s.get("created_at"), str):
-            s["created_at"] = datetime.fromisoformat(s["created_at"])
-    return sessions
+    sessions = await db.sessions.find({"user_id": user["user_id"]}, {"_id": 0}).to_list(-1)
+    for session in sessions:
+        rows = sql.execute("""SELECT kind, count(*) FROM documents
+                              WHERE session_id=? GROUP BY kind""", (session["session_id"],))
+        session["counts"] = dict(rows)
+    return sorted(sessions, key=lambda session: session["created_at"], reverse=True)
 
 @api_router.get("/sessions/{session_id}", response_model=SessionConfig)
 async def get_session(session_id: str, user: dict = Depends(get_current_user)):
@@ -684,6 +447,21 @@ async def update_session(session_id: str, config: SessionConfigCreate, user: dic
     _validate_years(config.years)
     session = await _verify_session(session_id, user["user_id"])
     updates: Dict[str, Any] = {"name": config.name, "years": sorted(set(config.years))}
+    removed = set(session["years"]) - set(config.years)
+    for year in removed:
+        if await db.subjects.find_one({"session_id": session_id, "year": year}):
+            raise HTTPException(400, f"Remove Year {year} subjects before deselecting that year")
+    if config.working_days is not None:
+        days = teaching_days(config.working_days)
+        if days != session["working_days"]:
+            for choice in await db.faculty_choices.find({"session_id": session_id}).to_list(2000):
+                if choice.get("day") and choice["day"] not in days:
+                    raise HTTPException(400, "Remove faculty choices on excluded days first")
+            for member in await db.faculty.find({"session_id": session_id}).to_list(1000):
+                if set(member["unavailable_days"]) - set(days) or set(days) <= set(member["unavailable_days"]):
+                    raise HTTPException(400, f"Update availability for {member['name']} before changing days")
+            updates["working_days"] = days
+            await db.timetables.delete_many({"session_id": session_id})
     if config.generation_attempts is not None:
         updates["generation_attempts"] = _clamp_attempts(
             config.generation_attempts, session.get("generation_attempts", DEFAULT_GENERATION_ATTEMPTS)
@@ -706,6 +484,10 @@ async def update_session(session_id: str, config: SessionConfigCreate, user: dic
     )
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Session not found")
+    for year in removed:
+        await delete_year_config(session_id, year, user)
+    if removed:
+        await db.timetables.delete_many({"session_id": session_id})
     return await get_session(session_id, user)
 
 @api_router.delete("/sessions/{session_id}")
@@ -728,29 +510,29 @@ def _build_sections_for_year(session_id: str, yc: YearConfig) -> List[Section]:
     """Create the canonical Section objects for a YearConfig.
 
     Labelling:
-      - 4-yr stream: if 1 section → "{y}/4 CSE"; if >1 → "{y}/4 CSE - {n}".
-      - 6-yr stream: always numbered → "{y}/6 CSE - {n}".
+      - 4-yr stream: if 1 section → "{y}/4"; if >1 → "{y}/4 - {n}".
+      - 6-yr stream: always numbered → "{y}/6 - {n}".
     """
     sections: List[Section] = []
 
     if yc.sections_4yr == 1:
         sections.append(Section(
             session_id=session_id, year=yc.year, stream="4yr",
-            section_number=None, name=f"{yc.year}/4 CSE",
+            section_number=None, name=f"{yc.year}/4",
             strength=yc.strength_4yr,
         ))
     elif yc.sections_4yr > 1:
         for i in range(1, yc.sections_4yr + 1):
             sections.append(Section(
                 session_id=session_id, year=yc.year, stream="4yr",
-                section_number=i, name=f"{yc.year}/4 CSE - {i}",
+                section_number=i, name=f"{yc.year}/4 - {i}",
                 strength=yc.strength_4yr,
             ))
 
     for i in range(1, yc.sections_6yr + 1):
         sections.append(Section(
             session_id=session_id, year=yc.year, stream="6yr",
-            section_number=i, name=f"{yc.year}/6 CSE - {i}",
+            section_number=i, name=f"{yc.year}/6 - {i}",
             strength=yc.strength_6yr,
         ))
 
@@ -758,29 +540,23 @@ def _build_sections_for_year(session_id: str, yc: YearConfig) -> List[Section]:
 
 
 async def _regenerate_sections_for_year(session_id: str, yc: YearConfig):
-    """Replace all sections of this (session, year) with freshly generated ones.
-    Cascades: deletes faculty_choices that referenced now-deleted sections.
-    Room assignments are carried over by section name so re-saving a year
-    config doesn't wipe them."""
-    old_sections = await db.sections.find(
-        {"session_id": session_id, "year": yc.year},
-        {"section_id": 1, "name": 1, "room": 1, "_id": 0},
-    ).to_list(1000)
-    old_section_ids = [s["section_id"] for s in old_sections]
-    rooms_by_name = {s["name"]: s.get("room") for s in old_sections if s.get("room")}
-    await db.sections.delete_many({"session_id": session_id, "year": yc.year})
-    if old_section_ids:
-        await db.faculty_choices.delete_many({
-            "session_id": session_id,
-            "section_id": {"$in": old_section_ids},
-        })
-
+    """Preserve identity, rooms and preferences for surviving sections."""
+    old_sections = await db.sections.find({"session_id": session_id, "year": yc.year}).to_list(-1)
+    previous = {(s["stream"], s["section_number"] or 1): s for s in old_sections}
     new_sections = _build_sections_for_year(session_id, yc)
-    for s in new_sections:
-        if s.name in rooms_by_name:
-            s.room = rooms_by_name[s.name]
-    if new_sections:
-        await db.sections.insert_many([s.model_dump() for s in new_sections])
+    for section in new_sections:
+        existing = previous.pop((section.stream, section.section_number or 1), None)
+        if existing:
+            section.section_id = existing["section_id"]
+            section.room = existing.get("room")
+    with sql:
+        sql.execute("""DELETE FROM documents WHERE kind='sections'
+                       AND session_id=? AND json_extract(body,'$.year')=?""", (session_id, yc.year))
+        sql.executemany("""DELETE FROM documents WHERE kind='faculty_choices'
+                            AND session_id=? AND json_extract(body,'$.section_id')=?""",
+                        [(session_id, s["section_id"]) for s in previous.values()])
+        sql.executemany("INSERT INTO documents(kind,body) VALUES ('sections',?)",
+                        [(s.model_dump_json(),) for s in new_sections])
 
 
 @api_router.get("/sessions/{session_id}/year-configs", response_model=List[YearConfig])
@@ -824,6 +600,8 @@ async def upsert_year_config(
             strength_4yr=payload.strength_4yr,
             strength_6yr=payload.strength_6yr,
         )
+        if existing == yc.model_dump():
+            return yc
         await db.year_configs.update_one(
             {"session_id": session_id, "year": year},
             {"$set": yc.model_dump()},
@@ -839,6 +617,7 @@ async def upsert_year_config(
         await db.year_configs.insert_one(yc.model_dump())
 
     await _regenerate_sections_for_year(session_id, yc)
+    await db.timetables.delete_many({"session_id": session_id})
     return yc
 
 @api_router.delete("/sessions/{session_id}/year-configs/{year}")
@@ -992,6 +771,7 @@ async def update_faculty(
 
 @api_router.delete("/sessions/{session_id}/faculty/{faculty_id}")
 async def delete_faculty(session_id: str, faculty_id: str, user: dict = Depends(get_current_user)):
+    await _verify_session(session_id, user["user_id"])
     result = await db.faculty.delete_one({"faculty_id": faculty_id, "session_id": session_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Faculty not found")
@@ -1089,6 +869,7 @@ async def update_subject(session_id: str, subject_id: str, subject_data: Subject
 
 @api_router.delete("/sessions/{session_id}/subjects/{subject_id}")
 async def delete_subject(session_id: str, subject_id: str, user: dict = Depends(get_current_user)):
+    await _verify_session(session_id, user["user_id"])
     result = await db.subjects.delete_one({"subject_id": subject_id, "session_id": session_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Subject not found")
@@ -1144,6 +925,7 @@ async def list_faculty_choices(session_id: str, user: dict = Depends(get_current
 
 @api_router.delete("/sessions/{session_id}/faculty-choices/{choice_id}")
 async def delete_faculty_choice(session_id: str, choice_id: str, user: dict = Depends(get_current_user)):
+    await _verify_session(session_id, user["user_id"])
     result = await db.faculty_choices.delete_one({"choice_id": choice_id, "session_id": session_id})
     if result.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Choice not found")
@@ -1628,8 +1410,10 @@ async def generate_timetable(session_id: str, user: dict = Depends(get_current_u
     doc = timetable.model_dump()
     doc["generated_at"] = doc["generated_at"].isoformat()
     # Entries already serialized via model_dump
-    await db.timetables.delete_many({"session_id": session_id})
-    await db.timetables.insert_one(doc)
+    # Replace atomically so a failed write leaves the last result intact.
+    with sql:
+        sql.execute("DELETE FROM documents WHERE kind='timetables' AND session_id=?", (session_id,))
+        sql.execute("INSERT INTO documents(kind,body) VALUES ('timetables',?)", (json.dumps(doc),))
 
     return {
         "timetable_id": timetable.timetable_id,
@@ -1919,7 +1703,7 @@ def _build_section_template_page(
                     end_col = slot_start_col[si + 1] + 1
                     si += 1
             text = _template_cell_text(cell)
-            row[start_col] = Paragraph(text, cs) if text else ""
+            row[start_col] = Paragraph(escape(text), cs) if text else ""
             if end_col > start_col:
                 span_cmds.append(('SPAN', (start_col, r), (end_col, r)))
             si += 1
@@ -1984,8 +1768,8 @@ def _build_section_template_page(
             subj_name = subj["name"]
         legend_rows.append([
             subj.get("code", ""),
-            Paragraph(subj_name, legend_cell),
-            Paragraph(fac_text, legend_cell),
+            Paragraph(escape(subj_name), legend_cell),
+            Paragraph(escape(fac_text), legend_cell),
             "",
         ])
 
@@ -2042,6 +1826,8 @@ async def export_pdf(
 
     entries = timetable.get("entries", [])
 
+    if view_type not in ("master", "faculty", "section", "year", "all_sections"):
+        raise HTTPException(400, "Unknown export view")
     if view_type in ("faculty", "section", "year") and not filter_id:
         raise HTTPException(status_code=400, detail=f"filter_id is required for the {view_type} view")
 
@@ -2081,7 +1867,7 @@ async def export_pdf(
             )
         doc.build(elements)
         buffer.seek(0)
-        safe_name = session['name'].replace(' ', '_')
+        safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", session["name"])
         suffix = target_sections[0]['name'].replace(' ', '_').replace('/', '-') if view_type == "section" else "all_sections"
         filename = f"timetable_{safe_name}_{suffix}.pdf"
         return StreamingResponse(
@@ -2121,7 +1907,7 @@ async def export_pdf(
         'CustomTitle', parent=styles['Heading1'],
         fontSize=15, alignment=TA_CENTER, spaceAfter=14,
     )
-    elements.append(Paragraph(title, title_style))
+    elements.append(Paragraph(escape(title), title_style))
 
     header = ["Time"] + days
     table_data = [header]
@@ -2185,7 +1971,7 @@ async def export_pdf(
     doc.build(elements)
     buffer.seek(0)
 
-    safe_name = session['name'].replace(' ', '_')
+    safe_name = re.sub(r"[^A-Za-z0-9_-]", "_", session["name"])
     filename = f"timetable_{safe_name}_{view_type}.pdf"
     return StreamingResponse(
         buffer,
@@ -2224,32 +2010,35 @@ async def get_session_stats(session_id: str, user: dict = Depends(get_current_us
 
 app.include_router(api_router)
 
-# CORS_ORIGINS controls which sites may call the API. In production set it to your
-# frontend URL(s), comma-separated (e.g. "https://timetablegenius.vercel.app").
-# Leave it as "*" (or unset) for local dev — we then echo any origin via regex so
-# credentialed requests (withCredentials=true) still work, which a literal "*"
-# Access-Control-Allow-Origin can't do.
-_cors_origins = os.environ.get("CORS_ORIGINS", "*").strip()
-if _cors_origins and _cors_origins != "*":
-    app.add_middleware(
-        CORSMiddleware,
-        allow_credentials=True,
-        allow_origins=[o.strip() for o in _cors_origins.split(",") if o.strip()],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-else:
-    app.add_middleware(
-        CORSMiddleware,
-        allow_credentials=True,
-        allow_origin_regex=".*",
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
+# Cross-origin development is opt-in. Require a custom header on writes
+# so other origins cannot submit forms against authenticated workspaces.
+from fastapi.exceptions import RequestValidationError
 
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # Do not echo passwords or other submitted data in validation errors.
+    return JSONResponse({"detail": exc.errors()[0]["msg"]}, status_code=422)
+
+
+@app.middleware("http")
+async def protect_api(request, call_next):
+    if request.url.path.startswith("/api/"):
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.headers.get("x-tg") != "1":
+            return JSONResponse({"detail": "Missing request header"}, status_code=403)
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    return await call_next(request)
+
+
+if not os.getenv("RENDER"):
+    app.add_middleware(
+        CORSMiddleware,
+        allow_credentials=True,
+        allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+        allow_methods=["*"], allow_headers=["*"],
+    )
 
 
 # ==================== SERVE REACT BUILD (single-origin) ====================
@@ -2262,7 +2051,7 @@ FRONTEND_BUILD = Path(
     os.environ.get("FRONTEND_BUILD_DIR", str(ROOT_DIR.parent / "frontend" / "build"))
 )
 
-if FRONTEND_BUILD.is_dir():
+if (FRONTEND_BUILD / "static").is_dir():
     app.mount(
         "/static",
         StaticFiles(directory=str(FRONTEND_BUILD / "static")),
@@ -2273,8 +2062,8 @@ if FRONTEND_BUILD.is_dir():
     async def serve_spa(full_path: str):
         if full_path == "api" or full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found")
-        candidate = FRONTEND_BUILD / full_path
-        if full_path and candidate.is_file():
+        candidate = (FRONTEND_BUILD / full_path).resolve()
+        if full_path and candidate.is_relative_to(FRONTEND_BUILD.resolve()) and candidate.is_file():
             return FileResponse(str(candidate))
         return FileResponse(str(FRONTEND_BUILD / "index.html"))
 else:

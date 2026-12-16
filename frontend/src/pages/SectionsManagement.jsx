@@ -7,10 +7,10 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { ArrowRight, ArrowLeft, GraduationCap, Info } from "lucide-react";
+import { ArrowRight, ArrowLeft, GraduationCap } from "lucide-react";
 import { toast } from "sonner";
 
-export default function SectionsManagement({ user, token, logout }) {
+export default function SectionsManagement({ user, logout }) {
   const { sessionId } = useParams();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -26,10 +26,9 @@ export default function SectionsManagement({ user, token, logout }) {
 
   const fetchData = async () => {
     try {
-      const auth = { headers: { Authorization: `Bearer ${token}` } };
       const [sessionRes, sectionsRes] = await Promise.all([
-        axios.get(`/api/sessions/${sessionId}`, auth),
-        axios.get(`/api/sessions/${sessionId}/sections`, auth),
+        axios.get(`/api/sessions/${sessionId}`),
+        axios.get(`/api/sessions/${sessionId}/sections`),
       ]);
       setSession(sessionRes.data);
       setSections(sectionsRes.data);
@@ -48,7 +47,7 @@ export default function SectionsManagement({ user, token, logout }) {
       await axios.put(
         `/api/sessions/${sessionId}/sections/${sec.section_id}/room`,
         { room: draft },
-        { headers: { Authorization: `Bearer ${token}` } }
+        {  }
       );
       setSections((prev) =>
         prev.map((s) => (s.section_id === sec.section_id ? { ...s, room: draft.trim() || null } : s))
@@ -93,24 +92,10 @@ export default function SectionsManagement({ user, token, logout }) {
           <div>
             <h1 className="font-serif text-3xl font-bold text-slate-900 mb-2">Sections</h1>
             <p className="text-slate-600 max-w-3xl">
-              Sections are auto-generated from your year configuration in Session Setup.
-              Each section is split into <strong>Batch-1</strong> and <strong>Batch-2</strong> for labs.
-              To change section counts or strength, go back to Session Setup.
-              You can set each section&rsquo;s <strong>Room No</strong> here &mdash; it appears on the official PDF header.
+              Add room numbers for the printed timetable. To change the number of sections or students, return to Session Setup.
             </p>
           </div>
         </div>
-
-        <Card className="mb-6 border-blue-200 bg-blue-50/50">
-          <CardContent className="py-4 flex items-start gap-3">
-            <Info className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
-            <p className="text-sm text-slate-700">
-              Naming: a single 4-yr section is <code>{`{y}/4 CSE`}</code>; multiple 4-yr get
-              <code> {`{y}/4 CSE - N`}</code>. 6-yr sections are always numbered:
-              <code> {`{y}/6 CSE - 1, 2, …`}</code>
-            </p>
-          </CardContent>
-        </Card>
 
         {sections.length === 0 ? (
           <Card>
@@ -137,7 +122,7 @@ export default function SectionsManagement({ user, token, logout }) {
                     Year {y} ({groups[y].length} section{groups[y].length === 1 ? "" : "s"})
                   </CardTitle>
                   <CardDescription>
-                    {groups[y].filter((s) => s.stream === "4yr").length} × 4-yr B.Tech, {" "}
+                    {groups[y].filter((s) => s.stream === "4yr").length} × 4-yr, {" "}
                     {groups[y].filter((s) => s.stream === "6yr").length} × 6-yr integrated
                   </CardDescription>
                 </CardHeader>
@@ -158,7 +143,7 @@ export default function SectionsManagement({ user, token, logout }) {
                           <TableCell className="font-medium">{sec.name}</TableCell>
                           <TableCell>
                             <Badge variant={sec.stream === "4yr" ? "default" : "secondary"}>
-                              {sec.stream === "4yr" ? "4-yr B.Tech" : "6-yr Integrated"}
+                              {sec.stream === "4yr" ? "4-yr" : "6-yr Integrated"}
                             </Badge>
                           </TableCell>
                           <TableCell>{sec.strength}</TableCell>

@@ -9,7 +9,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArrowLeft, Download, RefreshCw, Table2, Users, GraduationCap, AlertTriangle, Layers, CheckCircle2, ShieldAlert } from "lucide-react";
 import { toast } from "sonner";
 
-export default function TimetableView({ user, token, logout }) {
+export default function TimetableView({ user, logout }) {
   const { sessionId } = useParams();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -31,14 +31,13 @@ export default function TimetableView({ user, token, logout }) {
 
   const fetchData = async () => {
     try {
-      const auth = { headers: { Authorization: `Bearer ${token}` } };
       const [sess, tt, fac, secs, subs, feas] = await Promise.all([
-        axios.get(`/api/sessions/${sessionId}`, auth),
-        axios.get(`/api/sessions/${sessionId}/timetable`, auth),
-        axios.get(`/api/sessions/${sessionId}/faculty`, auth),
-        axios.get(`/api/sessions/${sessionId}/sections`, auth),
-        axios.get(`/api/sessions/${sessionId}/subjects`, auth),
-        axios.get(`/api/sessions/${sessionId}/feasibility`, auth),
+        axios.get(`/api/sessions/${sessionId}`),
+        axios.get(`/api/sessions/${sessionId}/timetable`),
+        axios.get(`/api/sessions/${sessionId}/faculty`),
+        axios.get(`/api/sessions/${sessionId}/sections`),
+        axios.get(`/api/sessions/${sessionId}/subjects`),
+        axios.get(`/api/sessions/${sessionId}/feasibility`),
       ]);
       setSession(sess.data);
       setTimetable(tt.data);
@@ -63,9 +62,7 @@ export default function TimetableView({ user, token, logout }) {
   const handleRegenerate = async () => {
     setRegenerating(true);
     try {
-      const res = await axios.post(`/api/sessions/${sessionId}/generate-timetable`, null, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const res = await axios.post(`/api/sessions/${sessionId}/generate-timetable`, null);
       if (res.data.unassigned_count > 0) {
         toast.warning(`Generated with ${res.data.unassigned_count} unassigned demand items — see below`);
       } else {
@@ -84,7 +81,7 @@ export default function TimetableView({ user, token, logout }) {
     if (filter) url += `&filter_id=${encodeURIComponent(filter)}`;
 
     const response = await axios.get(url, {
-      headers: { Authorization: `Bearer ${token}` },
+
       responseType: "blob"
     });
 
@@ -153,7 +150,11 @@ export default function TimetableView({ user, token, logout }) {
 
   const unassigned = timetable?.unassigned || [];
   const facultyLoad = timetable?.faculty_load || {};
+  const nextStep = !sections.length ? ["setup", "Configure sections"] :
+    !subjects.length ? ["subjects", "Add subjects"] :
+    !faculty.length ? ["faculty", "Add faculty"] : null;
   const totalEntries = entries.length;
+  const daily = days.map(day => entries.filter(e => e.day === day).length);
 
   return (
     <div className="min-h-screen bg-slate-50">
@@ -168,7 +169,7 @@ export default function TimetableView({ user, token, logout }) {
             </p>
           </div>
           <div className="flex gap-3">
-            <Button variant="outline" onClick={handleRegenerate} disabled={regenerating} data-testid="regenerate-btn">
+            <Button variant="outline" onClick={handleRegenerate} disabled={regenerating || !!nextStep} data-testid="regenerate-btn">
               <RefreshCw className={`w-4 h-4 mr-2 ${regenerating ? "spinner" : ""}`} />
               {regenerating ? "Generating..." : "Generate / Regenerate"}
             </Button>
@@ -194,7 +195,7 @@ export default function TimetableView({ user, token, logout }) {
           </div>
         </div>
 
-        {feasibility && (
+        {feasibility && !nextStep && (
           <Card className={`mb-6 ${feasibility.status === "feasible" ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
             <CardContent className="py-4">
               <div className="flex items-start gap-3">
@@ -206,7 +207,7 @@ export default function TimetableView({ user, token, logout }) {
                 <div className="flex-1">
                   <p className={`font-medium mb-1 ${feasibility.status === "feasible" ? "text-emerald-900" : "text-amber-900"}`}>
                     {feasibility.status === "feasible"
-                      ? "Inputs look feasible — capacity is sufficient for a clash-free timetable."
+                      ? "Enough teaching capacity for the requested classes. Availability and timing can still affect placement."
                       : "Capacity check: review before generating"}
                   </p>
                   <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-slate-700 mb-1">
@@ -319,6 +320,12 @@ export default function TimetableView({ user, token, logout }) {
           </CardContent>
         </Card>
 
+        {totalEntries > 0 && <div className="daily" aria-label="Scheduled entries by day">
+          {days.map((day,i) => <div key={day}>
+            {day.slice(0,3)} <strong>{daily[i]}</strong>
+            <span><i style={{width: (100 * daily[i] / Math.max(...daily)) + "%"}} /></span>
+          </div>)}
+        </div>}
         {totalEntries === 0 ? (
           <Card>
             <CardContent className="py-16">
@@ -326,11 +333,14 @@ export default function TimetableView({ user, token, logout }) {
                 <div className="empty-state-icon">
                   <Table2 className="w-10 h-10 text-slate-400" />
                 </div>
-                <h3 className="text-lg font-serif font-bold text-slate-900 mb-2">No Timetable Yet</h3>
-                <p className="text-slate-600 mb-4">Click &ldquo;Generate&rdquo; to build the schedule.</p>
-                <Button onClick={handleRegenerate} disabled={regenerating}>
-                  Generate Timetable
-                </Button>
+                <h3 className="text-lg font-serif font-bold text-slate-900 mb-2">
+                  {nextStep ? "Finish setup to generate your timetable" : filterId ? "No classes for this selection" : "Ready to schedule"}
+                </h3>
+                {nextStep ? (
+                  <Button onClick={() => navigate("/session/" + sessionId + "/" + nextStep[0])}>{nextStep[1]}</Button>
+                ) : filterId ? (
+                  <Button onClick={() => { setFilterId(""); setViewType("master"); }}>Show master timetable</Button>
+                ) : <Button onClick={handleRegenerate} disabled={regenerating}>Generate Timetable</Button>}
               </div>
             </CardContent>
           </Card>
@@ -386,7 +396,7 @@ export default function TimetableView({ user, token, logout }) {
                                       key={e.entry_id}
                                       className={`rounded-md px-2 py-1.5 text-xs leading-tight border ${
                                         e.is_lab
-                                          ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                                          ? "bg-amber-50 border-amber-200 text-amber-900"
                                           : "bg-blue-50 border-blue-200 text-blue-900"
                                       }`}
                                     >

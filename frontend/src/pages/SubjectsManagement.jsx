@@ -18,7 +18,7 @@ const emptyForm = {
   lectures_per_week: 2, lab_sessions_per_week: 1, lab_duration_slots: 1,
 };
 
-export default function SubjectsManagement({ user, token, logout }) {
+export default function SubjectsManagement({ user, logout }) {
   const { sessionId } = useParams();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -37,8 +37,8 @@ export default function SubjectsManagement({ user, token, logout }) {
   const fetchData = async () => {
     try {
       const [sessionRes, subjectsRes] = await Promise.all([
-        axios.get(`/api/sessions/${sessionId}`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`/api/sessions/${sessionId}/subjects`, { headers: { Authorization: `Bearer ${token}` } }),
+        axios.get(`/api/sessions/${sessionId}`),
+        axios.get(`/api/sessions/${sessionId}/subjects`),
       ]);
       setSession(sessionRes.data);
       setSubjects(subjectsRes.data);
@@ -101,14 +101,10 @@ export default function SubjectsManagement({ user, token, logout }) {
         lab_duration_slots: Number(formData.lab_duration_slots) || 1,
       };
       if (editing) {
-        await axios.put(`/api/sessions/${sessionId}/subjects/${editing}`, payload, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        await axios.put(`/api/sessions/${sessionId}/subjects/${editing}`, payload);
         toast.success("Subject updated");
       } else {
-        await axios.post(`/api/sessions/${sessionId}/subjects`, payload, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        await axios.post(`/api/sessions/${sessionId}/subjects`, payload);
         toast.success("Subject added");
       }
       setDialogOpen(false);
@@ -124,9 +120,7 @@ export default function SubjectsManagement({ user, token, logout }) {
   const handleDelete = async (subjectId) => {
     if (!window.confirm("Delete this subject? Any faculty choices for it will be removed.")) return;
     try {
-      await axios.delete(`/api/sessions/${sessionId}/subjects/${subjectId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.delete(`/api/sessions/${sessionId}/subjects/${subjectId}`);
       toast.success("Subject deleted");
       fetchData();
     } catch (error) {

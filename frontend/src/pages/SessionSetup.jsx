@@ -11,23 +11,24 @@ import { ArrowRight, Save } from "lucide-react";
 import { toast } from "sonner";
 
 const YEAR_OPTIONS = [1, 2, 3, 4];
-const FIXED_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const WEEK = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const FIXED_SLOTS = ["09:00–10:40", "10:40–12:20", "13:30–15:10"];
 
 const blankYearCfg = (year) => ({
   year,
-  sections_4yr: year === 1 ? 1 : 0,
+  sections_4yr: 1,
   sections_6yr: 0,
   strength_4yr: 60,
   strength_6yr: 60,
 });
 
-export default function SessionSetup({ user, token, logout }) {
+export default function SessionSetup({ user, logout }) {
   const { sessionId } = useParams();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [session, setSession] = useState(null);
+  const [days, setDays] = useState([]);
   const [sessionName, setSessionName] = useState("");
   const [years, setYears] = useState([]);
   // year -> {year, sections_4yr, sections_6yr, strength_4yr, strength_6yr}
@@ -45,10 +46,11 @@ export default function SessionSetup({ user, token, logout }) {
   const bootstrap = async () => {
     try {
       const [sessRes, ycRes] = await Promise.all([
-        axios.get(`/api/sessions/${sessionId}`, { headers: { Authorization: `Bearer ${token}` } }),
-        axios.get(`/api/sessions/${sessionId}/year-configs`, { headers: { Authorization: `Bearer ${token}` } }),
+        axios.get(`/api/sessions/${sessionId}`),
+        axios.get(`/api/sessions/${sessionId}/year-configs`),
       ]);
       setSession(sessRes.data);
+      setDays(sessRes.data.working_days);
       setSessionName(sessRes.data.name);
       setYears(sessRes.data.years || []);
       setPdfHeader({
@@ -116,18 +118,19 @@ export default function SessionSetup({ user, token, logout }) {
 
   const save = async () => {
     if (!validate()) return false;
+    if (session.years.some(year => !years.includes(year)) &&
+        !window.confirm("Saving removes sections and room assignments for deselected years. Continue?")) return false;
     setSaving(true);
     try {
       await axios.put(`/api/sessions/${sessionId}`, {
         name: sessionName,
+        working_days: days,
         years,
         dept_name: pdfHeader.dept_name,
         college_name: pdfHeader.college_name,
         effective_from: pdfHeader.effective_from,
         semester_label: pdfHeader.semester_label,
         mode_of_class: pdfHeader.mode_of_class,
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
       });
       for (const y of years) {
         const cfg = yearCfgs[y];
@@ -140,9 +143,10 @@ export default function SessionSetup({ user, token, logout }) {
             strength_4yr: Number(cfg.strength_4yr) || 60,
             strength_6yr: Number(cfg.strength_6yr) || 60,
           },
-          { headers: { Authorization: `Bearer ${token}` } }
+          {  }
         );
       }
+      setSession(prev => ({...prev, years, working_days: days}));
       toast.success("Session saved");
       return true;
     } catch (error) {
@@ -174,7 +178,7 @@ export default function SessionSetup({ user, token, logout }) {
         <div className="max-w-4xl">
           <h1 className="font-serif text-3xl font-bold text-slate-900 mb-2">Session Setup</h1>
           <p className="text-slate-600 mb-8">
-            CSE department • Anna University main campus schedule (Mon–Sat, 3 slots/day, 1h 40min each, lunch 12:20–13:30).
+            Set teaching days, class sizes and the details printed on your timetable.
           </p>
 
           <div className="space-y-6">
@@ -187,9 +191,10 @@ export default function SessionSetup({ user, token, logout }) {
                   <Label htmlFor="name">Session Name</Label>
                   <Input
                     id="name"
+                    maxLength={100}
                     value={sessionName}
                     onChange={(e) => setSessionName(e.target.value)}
-                    placeholder="Odd Sem 2025-26 — CSE"
+                    placeholder="Autumn 2026 — Physics"
                     data-testid="session-name-input"
                   />
                 </div>
@@ -200,7 +205,7 @@ export default function SessionSetup({ user, token, logout }) {
               <CardHeader>
                 <CardTitle className="text-lg">Years of Study</CardTitle>
                 <CardDescription>
-                  Pick the years you want to schedule. Both 4-year B.Tech and 6-year integrated streams run in parallel.
+                  Pick the years you want to schedule. Both 4-year and 6-year integrated streams run in parallel.
                 </CardDescription>
               </CardHeader>
               <CardContent>
@@ -214,7 +219,7 @@ export default function SessionSetup({ user, token, logout }) {
                       onClick={() => toggleYear(y)}
                       data-testid={`year-toggle-${y}`}
                     >
-                      <Checkbox checked={years.includes(y)} onCheckedChange={() => toggleYear(y)} />
+                      <Checkbox aria-label={"Year " + y} onClick={e => e.stopPropagation()} checked={years.includes(y)} onCheckedChange={() => toggleYear(y)} />
                       <span className="font-medium text-slate-700">Year {y}</span>
                     </div>
                   ))}
@@ -229,14 +234,14 @@ export default function SessionSetup({ user, token, logout }) {
                   <CardHeader>
                     <CardTitle className="text-lg">Year {y} — Sections</CardTitle>
                     <CardDescription>
-                      Sections will be auto-labelled. 4-yr → <code>{y}/4 CSE</code> (or <code>{y}/4 CSE - N</code> if more than one).
-                      6-yr → <code>{y}/6 CSE - 1, 2, …</code>. Each section is auto-split into Batch-1 and Batch-2.
+                      Sections will be auto-labelled. 4-yr → <code>{y}/4</code> (or <code>{y}/4 - N</code> if more than one).
+                      6-yr → <code>{y}/6 - 1, 2, …</code>. Each section is auto-split into Batch-1 and Batch-2.
                     </CardDescription>
                   </CardHeader>
                   <CardContent className="space-y-6">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="space-y-2">
-                        <Label>4-yr B.Tech sections</Label>
+                        <Label>4-yr sections</Label>
                         <Input
                           type="number" min="0" max="10"
                           value={cfg.sections_4yr}
@@ -296,7 +301,7 @@ export default function SessionSetup({ user, token, logout }) {
                       id="deptName"
                       value={pdfHeader.dept_name}
                       onChange={(e) => setPdfHeader((p) => ({ ...p, dept_name: e.target.value }))}
-                      placeholder="DEPARTMENT OF COMPUTER SCIENCE AND SYSTEMS ENGINEERING"
+                      placeholder="Your department"
                       data-testid="pdf-dept-input"
                     />
                   </div>
@@ -306,7 +311,7 @@ export default function SessionSetup({ user, token, logout }) {
                       id="collegeName"
                       value={pdfHeader.college_name}
                       onChange={(e) => setPdfHeader((p) => ({ ...p, college_name: e.target.value }))}
-                      placeholder="ANDHRA UNIVERSITY, COLLEGE OF ENGINEERING, VISAKHAPATNAM"
+                      placeholder="Your university or college"
                       data-testid="pdf-college-input"
                     />
                   </div>
@@ -346,10 +351,17 @@ export default function SessionSetup({ user, token, logout }) {
 
             <Card>
               <CardHeader>
-                <CardTitle className="text-lg">Fixed Schedule (AU CSE)</CardTitle>
+                <CardTitle className="text-lg">Teaching week</CardTitle>
               </CardHeader>
               <CardContent className="text-sm text-slate-600 space-y-1">
-                <div><span className="font-medium">Working days:</span> {FIXED_DAYS.join(", ")}</div>
+                <div className="day-pick">{WEEK.map(day => (
+                  <button key={day} type="button" aria-pressed={days.includes(day)}
+                    disabled={days.includes(day) && days.length === 1}
+                    onClick={() => setDays(days.includes(day) ? days.filter(d => d !== day) : [...days, day])}>
+                    {day.slice(0,3)}
+                  </button>
+                ))}</div>
+                <p>{days.length * FIXED_SLOTS.length} teaching slots per section each week. Changing days clears the generated timetable.</p>
                 <div><span className="font-medium">Slots/day:</span> {FIXED_SLOTS.join("  •  ")}</div>
                 <div><span className="font-medium">Lunch:</span> 12:20–13:30 (no class)</div>
               </CardContent>

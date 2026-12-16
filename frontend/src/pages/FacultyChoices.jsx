@@ -20,7 +20,7 @@ const PATTERN_CAPS = {
 // doesn't accept empty-string values, and `null`/`undefined` clear the trigger.
 const ANY = "__any__";
 
-export default function FacultyChoices({ user, token, logout }) {
+export default function FacultyChoices({ user, logout }) {
   const { sessionId } = useParams();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -40,14 +40,13 @@ export default function FacultyChoices({ user, token, logout }) {
 
   const fetchAll = async () => {
     try {
-      const auth = { headers: { Authorization: `Bearer ${token}` } };
       const [sess, fac, subs, secs, chs, meta] = await Promise.all([
-        axios.get(`/api/sessions/${sessionId}`, auth),
-        axios.get(`/api/sessions/${sessionId}/faculty`, auth),
-        axios.get(`/api/sessions/${sessionId}/subjects`, auth),
-        axios.get(`/api/sessions/${sessionId}/sections`, auth),
-        axios.get(`/api/sessions/${sessionId}/faculty-choices`, auth),
-        axios.get(`/api/meta/designations`, auth),
+        axios.get(`/api/sessions/${sessionId}`),
+        axios.get(`/api/sessions/${sessionId}/faculty`),
+        axios.get(`/api/sessions/${sessionId}/subjects`),
+        axios.get(`/api/sessions/${sessionId}/sections`),
+        axios.get(`/api/sessions/${sessionId}/faculty-choices`),
+        axios.get(`/api/meta/designations`),
       ]);
       setSession(sess.data);
       setFaculty(fac.data);
@@ -109,7 +108,7 @@ export default function FacultyChoices({ user, token, logout }) {
         role: p.role,
         day: p.day && p.day !== ANY ? p.day : null,
         time_slot: p.time_slot && p.time_slot !== ANY ? p.time_slot : null,
-      }, { headers: { Authorization: `Bearer ${token}` } });
+      });
       toast.success("Choice added");
       setPicker((prev) => ({ ...prev, [facId]: {} }));
       fetchAll();
@@ -120,9 +119,7 @@ export default function FacultyChoices({ user, token, logout }) {
 
   const deleteChoice = async (choiceId) => {
     try {
-      await axios.delete(`/api/sessions/${sessionId}/faculty-choices/${choiceId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      await axios.delete(`/api/sessions/${sessionId}/faculty-choices/${choiceId}`);
       toast.success("Removed");
       fetchAll();
     } catch (error) {
