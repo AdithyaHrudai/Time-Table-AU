@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { ArrowRight, ArrowLeft, Table2, Eye, EyeOff } from "lucide-react";
 import axios from "axios";
+import UniversityHome from "./UniversityHome";
 
 const courses = [
   ["MTH", "Mathematics", "A12", "R. Shah"],
@@ -69,6 +70,7 @@ export default function LandingPage({ user, onAccess, themes }) {
   }
 
   const guest = <button className="guest" disabled={busy} onClick={() => access("guest")}>Continue without account?</button>;
+  if (path === "/") return <UniversityHome user={user} themes={themes} guest={guest} error={error} />;
   return <div className="front">
     <header>
       <Link to="/" className="brand"><Table2 />TimetableGenius</Link>
@@ -77,15 +79,7 @@ export default function LandingPage({ user, onAccess, themes }) {
     </header>
     <main>
       <div className="intro">
-        {path === "/" ? <>
-          <p className="kicker">University scheduling</p>
-          <h1>Plan the week.<br/><em>See it fit.</em></h1>
-          <p className="lead">Build a timetable around your faculty, labs and sections. Check what fits, resolve clashes and print a copy for every class.</p>
-          <div className="actions">
-            <Link className="solid" to={user ? "/dashboard" : "/register"}>{user ? "Open workspace" : "Create account"} <ArrowRight size={18}/></Link>
-            {!user && guest}
-          </div>
-        </> : <form key={path} onSubmit={e => {
+        <form key={path} onSubmit={e => {
           e.preventDefault();
           access(register ? "register" : "login", Object.fromEntries(new FormData(e.currentTarget)));
         }}>
@@ -100,7 +94,7 @@ export default function LandingPage({ user, onAccess, themes }) {
           {register && <small>Use 12–128 characters. Save your password. There’s no email reset.</small>}
           <button disabled={busy} className="solid">{busy ? "Opening…" : register ? "Create account" : "Log in"} <ArrowRight size={18}/></button>
           {!user && guest}
-        </form>}
+        </form>
         {error && <p role="alert">{error}</p>}
         {!user && <p className="guest-note">Guest access lasts up to 7 days in this browser. Create an account before leaving to keep your work.</p>}
       </div>
